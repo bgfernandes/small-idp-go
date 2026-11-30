@@ -3,8 +3,10 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 
@@ -66,4 +68,12 @@ func Open(ctx context.Context, databaseURL string) (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+// hashSecret hashes a secret using sha256 and returns the hex encoded string. It should be used
+// only for high entropy secrets since it carries no salt.
+func hashSecret(secret string) string {
+	secretHashBytes := sha256.Sum256([]byte(secret))
+	secretHash := hex.EncodeToString(secretHashBytes[:])
+	return secretHash
 }

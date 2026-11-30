@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -75,14 +73,6 @@ func hasDuplicates[T cmp.Ordered](s []T) bool {
 	slices.Sort(cloned)
 	cloned = slices.Compact(cloned)
 	return len(s) != len(cloned)
-}
-
-func hashSecret(secret string) string {
-	// No salt needed because the secret is high entropy, and there is next to no chance of a
-	// collision
-	secretHashBytes := sha256.Sum256([]byte(secret))
-	secretHash := hex.EncodeToString(secretHashBytes[:])
-	return secretHash
 }
 
 // Create creates and stores a new client.

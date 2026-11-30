@@ -160,7 +160,7 @@ Ships browser login.
 - [ ] `GET /.well-known/openid-configuration` (OIDC Discovery §3, §4), added now that its required fields are true. Same handler and same body as `/.well-known/oauth-authorization-server`: RFC 9068 §4 says the values MUST be consistent across the two publication methods.
   - New fields in both documents: `authorization_endpoint`, `userinfo_endpoint`, `response_types_supported: ["code"]`, `subject_types_supported: ["public"]` (public only for now; pairwise is an optional add-on, see phase 3), `id_token_signing_alg_values_supported`, `scopes_supported` including `openid`, `code_challenge_methods_supported: ["S256"]` (RFC 8414 §2: if omitted, the server does not support PKCE), and `authorization_code` added to `grant_types_supported`.
   - Known gap until phase 3: Discovery §3 says `id_token_signing_alg_values_supported` MUST include RS256, and this phase can only list ES256.
-- [ ] Server-side IdP session cookie, `HttpOnly`, `Secure`, `SameSite=Lax`; honour `prompt=none` and `prompt=login`; `max_age` re-authentication. The parameters are already parsed and `select_account` already refused, see 2.3.
+- [ ] Server-side IdP session: type, store and migration are in (2.4); the cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), the `/login` and `/authorize` wiring, honouring `prompt=none` and `prompt=login`, and `max_age` re-authentication are not. The parameters are already parsed and `select_account` already refused, see 2.3.
 - [ ] Tests: full code flow driven with `httptest` and a cookie jar, PKCE failure cases, `nonce` round-trip, single-use code, `redirect_uri` mismatch.
 
 Go topics: `html/template`, cookies and sessions, `context`, `time` handling, `errors.Is` / `errors.As`, `golang.org/x/crypto/bcrypt` and why a password hash is not a secret hash, reading a secret from stdin in a CLI.
@@ -235,7 +235,27 @@ The handler's valid path has no test until then, deliberately: once a session ex
 
 `max_age` is a non-negative integer in seconds, anything else `invalid_request`. Presence and value are returned separately because `max_age=0` is valid and, per §3.1.2.1, equivalent to `prompt=login`, and any `max_age` makes `auth_time` REQUIRED in the ID token, which is why the code will carry `auth_time`. The value is returned as a `time.Duration`, which is an `int64` of nanoseconds, so a value above about 292 years is refused as `invalid_request` rather than overflowing silently. Honouring `prompt` and `max_age` waits for the session.
 
-Still to do: the session cookie check with a redirect to `/login` carrying only the original query string and back, so there is no redirect target to validate, then the authorization code store and the code itself.
+Still to do: the session cookie check against the store in 2.4, with a redirect to `/login` carrying only the original query string and back, so there is no redirect target to validate, then the authorization code store and the code itself.
+
+### 2.4 Login session store
+
+`internal/session` holds the `Session` type and `ErrInvalidSession`; `postgres.SessionStore` sits beside the user and client stores; migration `00008_create_sessions.sql` creates `sessions` with `id`, `token_hash` (unique), `user_id` (foreign key, `ON DELETE CASCADE` so deleting a user ends their sessions), `auth_time`, `expires_at`, `created_at`, `updated_at` and a nullable `deleted_at`. The consumer-side interface is declared in `internal/web` when the handlers arrive.
+
+A session has two identifiers on purpose. `id` is public: it becomes the `sid` claim and appears in logs. The token is the secret the cookie carries, generated with `crypto/rand` and stored only as its SHA-256 hex through the `hashSecret` the client secrets use, now in `postgres.go`. A dumped table hijacks nothing and an ID token leaks no cookie.
+
+The lookup is an equality on the hash through the unique index, so unlike `ClientStore.Authenticate` no constant-time comparison is needed: the token is high-entropy random and nothing is compared in Go.
+
+The store takes `now func() time.Time` like `httpapi` does. `auth_time` is stamped from it and the expiry comparison in `Authenticate` uses it, so a test with a fixed clock controls both; `created_at` and `updated_at` stay database `now()` as bookkeeping nothing computes with. Not found, expired and deleted all return `ErrInvalidSession`, since the handler treats them alike as "not logged in". `Create` panics on an empty user id or a zero expiry, a programmer error documented on the method.
+
+Decided 2026-11-30, re-authentication keeps the session. `sid` exists for logout correlation (Back-Channel Logout §2.4, Front-Channel Logout §3): an RP holding an ID token must still match the live session after `prompt=login` or an expired `max_age`, so a same-user re-authentication updates `auth_time` on the existing row and keeps `id`.
+
+A row never changes its user: a different user, or no valid session, means a fresh row and a fresh cookie. That is what closes session fixation here, since there are no anonymous sessions to upgrade.
+
+The user check belongs inside the write, `UPDATE ... WHERE id = $1 AND user_id = $2`, so the invariant is atomic and enforced by the store rather than by each handler. Rotating the cookie token on re-authentication was considered and deferred: it defends against a token leaked earlier, not against fixation, and is noted here as a later hardening. `deleted_at` is a soft delete kept for phase 3 logout and back-channel notification.
+
+Tests are integration tests with a fixed clock: the create and authenticate round trip compared with `reflect.DeepEqual`, `auth_time` equal to the injected clock, and unknown, expired and deleted tokens all `ErrInvalidSession`. The stored `token_hash` is checked against a SHA-256 hex computed in the test itself, not through the store's function, so the column format is pinned: changing it would silently invalidate every stored client secret and session.
+
+Lessons: `database/sql` refuses to scan a NULL into `time.Time`, so a nullable column needs `sql.Null[time.Time]` or a pointer, found by probe before any test ran. `time.Now()` has microsecond resolution on macOS and nanosecond on Linux, while `timestamptz` keeps microseconds, so a round-trip equality on a wall-clock time passes locally and fails in CI; a fixed clock with whole seconds avoids it. A variable named after an imported package hides the package for the rest of the function.
 
 ### Phase 3 — Lifecycle
 
