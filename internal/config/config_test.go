@@ -35,6 +35,7 @@ func TestLoad(t *testing.T) {
 				Addr:                ":8080",
 				DatabaseURL:         "postgresql://smallidp:smallidp@localhost:5432/smallidp",
 				Issuer:              defaultIssuer,
+				SessionLifetime:     time.Hour,
 			},
 		},
 		{
@@ -44,12 +45,14 @@ func TestLoad(t *testing.T) {
 				"SMALLIDP_ADDR":                  "",
 				"SMALLIDP_DATABASE_URL":          "",
 				"SMALLIDP_ISSUER":                "",
+				"SMALLIDP_SESSION_LIFETIME":      "",
 			},
 			want: Config{
 				AccessTokenLifetime: 5 * time.Minute,
 				Addr:                ":8080",
 				DatabaseURL:         "postgresql://smallidp:smallidp@localhost:5432/smallidp",
 				Issuer:              defaultIssuer,
+				SessionLifetime:     time.Hour,
 			},
 		},
 
@@ -60,12 +63,14 @@ func TestLoad(t *testing.T) {
 				"SMALLIDP_ADDR":                  ":8081",
 				"SMALLIDP_DATABASE_URL":          "postgresql://someuser:somepassword@localhost:5432/somedb",
 				"SMALLIDP_ISSUER":                "https://idp.example.com",
+				"SMALLIDP_SESSION_LIFETIME":      "12h",
 			},
 			want: Config{
 				AccessTokenLifetime: 120 * time.Second,
 				Addr:                ":8081",
 				DatabaseURL:         "postgresql://someuser:somepassword@localhost:5432/somedb",
 				Issuer:              customIssuer,
+				SessionLifetime:     12 * time.Hour,
 			},
 		},
 	}
@@ -95,30 +100,55 @@ func TestLoadInvalidValues(t *testing.T) {
 		env  map[string]string
 		want error
 	}{
-		{name: "negative access token lifetime", env: map[string]string{
-			"SMALLIDP_ACCESS_TOKEN_LIFETIME": "-1s",
-			"SMALLIDP_ADDR":                  ":8081",
-			"SMALLIDP_DATABASE_URL":          "postgresql://someuser:somepassword@localhost:5432/somedb",
-			"SMALLIDP_ISSUER":                "https://idp.example.com",
-		}, want: ErrInvalidAccessTokenLifetime},
-		{name: "zero access token lifetime", env: map[string]string{
-			"SMALLIDP_ACCESS_TOKEN_LIFETIME": "0s",
-			"SMALLIDP_ADDR":                  ":8081",
-			"SMALLIDP_DATABASE_URL":          "postgresql://someuser:somepassword@localhost:5432/somedb",
-			"SMALLIDP_ISSUER":                "https://idp.example.com",
-		}, want: ErrInvalidAccessTokenLifetime},
-		{name: "string access token lifetime", env: map[string]string{
-			"SMALLIDP_ACCESS_TOKEN_LIFETIME": "some string",
-			"SMALLIDP_ADDR":                  ":8081",
-			"SMALLIDP_DATABASE_URL":          "postgresql://someuser:somepassword@localhost:5432/somedb",
-			"SMALLIDP_ISSUER":                "https://idp.example.com",
-		}, want: ErrInvalidAccessTokenLifetime},
-		{name: "invalid issuer", env: map[string]string{
-			"SMALLIDP_ACCESS_TOKEN_LIFETIME": "120s",
-			"SMALLIDP_ADDR":                  ":8081",
-			"SMALLIDP_DATABASE_URL":          "postgresql://someuser:somepassword@localhost:5432/somedb",
-			"SMALLIDP_ISSUER":                "invalid",
-		}, want: ErrInvalidIssuer},
+		{
+			name: "negative access token lifetime",
+			env: map[string]string{
+				"SMALLIDP_ACCESS_TOKEN_LIFETIME": "-1s",
+			},
+			want: ErrInvalidAccessTokenLifetime,
+		},
+		{
+			name: "zero access token lifetime",
+			env: map[string]string{
+				"SMALLIDP_ACCESS_TOKEN_LIFETIME": "0s",
+			},
+			want: ErrInvalidAccessTokenLifetime,
+		},
+		{
+			name: "string access token lifetime",
+			env: map[string]string{
+				"SMALLIDP_ACCESS_TOKEN_LIFETIME": "some string",
+			},
+			want: ErrInvalidAccessTokenLifetime,
+		},
+		{
+			name: "invalid issuer",
+			env: map[string]string{
+				"SMALLIDP_ISSUER": "invalid",
+			},
+			want: ErrInvalidIssuer,
+		},
+		{
+			name: "negative session lifetime",
+			env: map[string]string{
+				"SMALLIDP_SESSION_LIFETIME": "-1s",
+			},
+			want: ErrInvalidSessionLifetime,
+		},
+		{
+			name: "zero session lifetime",
+			env: map[string]string{
+				"SMALLIDP_SESSION_LIFETIME": "0s",
+			},
+			want: ErrInvalidSessionLifetime,
+		},
+		{
+			name: "string session lifetime",
+			env: map[string]string{
+				"SMALLIDP_SESSION_LIFETIME": "some string",
+			},
+			want: ErrInvalidSessionLifetime,
+		},
 	}
 
 	for _, tt := range tests {

@@ -73,6 +73,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 		clientGetter      ClientGetter
 		issuer            issuer.Issuer
 		log               *slog.Logger
+		now               func() time.Time
+		sessionLifetime   time.Duration
 		sessionStore      SessionStore
 		userAuthenticator UserAuthenticator
 		wantErr           bool
@@ -82,6 +84,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      nil,
 			issuer:            validIssuer,
 			log:               log,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
 			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
@@ -91,6 +95,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            issuer.Issuer{},
 			log:               log,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
 			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
@@ -100,6 +106,30 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               nil,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
+			sessionStore:      sessionStore,
+			userAuthenticator: userAuthenticator,
+			wantErr:           true,
+		},
+		{
+			name:              "nil now",
+			clientGetter:      clientGetter,
+			issuer:            validIssuer,
+			log:               log,
+			now:               nil,
+			sessionLifetime:   time.Hour,
+			sessionStore:      sessionStore,
+			userAuthenticator: userAuthenticator,
+			wantErr:           true,
+		},
+		{
+			name:              "zero session lifetime",
+			clientGetter:      clientGetter,
+			issuer:            validIssuer,
+			log:               log,
+			now:               time.Now,
+			sessionLifetime:   0,
 			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
@@ -109,6 +139,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               log,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
 			sessionStore:      nil,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
@@ -118,6 +150,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               log,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
 			sessionStore:      sessionStore,
 			userAuthenticator: nil,
 			wantErr:           true,
@@ -127,6 +161,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               log,
+			now:               time.Now,
+			sessionLifetime:   time.Hour,
 			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           false,
@@ -140,6 +176,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 				ClientGetter:      tt.clientGetter,
 				Issuer:            tt.issuer,
 				Log:               tt.log,
+				Now:               tt.now,
+				SessionLifetime:   tt.sessionLifetime,
 				SessionStore:      tt.sessionStore,
 				UserAuthenticator: tt.userAuthenticator,
 			})
@@ -153,6 +191,8 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 type testServerOptions struct {
 	clientGetter      ClientGetter
 	issuer            string
+	now               func() time.Time
+	sessionLifetime   time.Duration
 	sessionStore      SessionStore
 	userAuthenticator UserAuthenticator
 }
@@ -166,6 +206,14 @@ func newTestServer(t *testing.T, opts testServerOptions) *Server {
 
 	if opts.issuer == "" {
 		opts.issuer = "http://localhost:8080"
+	}
+
+	if opts.now == nil {
+		opts.now = time.Now
+	}
+
+	if opts.sessionLifetime <= 0 {
+		opts.sessionLifetime = time.Hour
 	}
 
 	if opts.sessionStore == nil {
@@ -192,6 +240,8 @@ func newTestServer(t *testing.T, opts testServerOptions) *Server {
 			ClientGetter:      opts.clientGetter,
 			Issuer:            i,
 			Log:               log,
+			Now:               opts.now,
+			SessionLifetime:   opts.sessionLifetime,
 			SessionStore:      opts.sessionStore,
 			UserAuthenticator: opts.userAuthenticator,
 		},

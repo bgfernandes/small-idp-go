@@ -94,6 +94,7 @@ The server and the `clients` tool read their configuration from environment vari
 | `SMALLIDP_ADDR`                  | `:8080`                                                  | The address the HTTP server listens on, in `host:port` form (e.g. `:9000`).                                                                                             |
 | `SMALLIDP_DATABASE_URL`          | `postgresql://smallidp:smallidp@localhost:5432/smallidp` | The PostgreSQL connection URL. Pending migrations are applied at startup.                                                                                               |
 | `SMALLIDP_ACCESS_TOKEN_LIFETIME` | `5m`                                                     | How long an issued access token is valid, as a Go duration such as `90s`, `5m` or `1h`; must be positive. Sets the `exp` claim and the `expires_in` response parameter. |
+| `SMALLIDP_SESSION_LIFETIME`      | `1h`                                                     | How long a login session is valid, as a Go duration such as `30m`, `1h` or `12h`; must be positive. The session cookie expires at the same time.                        |
 
 The issuer and the address are independent. The issuer is what the server says about itself in tokens and metadata; the address is where it binds. Behind a reverse proxy they differ:
 

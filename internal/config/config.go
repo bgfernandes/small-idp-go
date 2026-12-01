@@ -9,16 +9,19 @@ import (
 	"github.com/bgfernandes/small-idp-go/internal/issuer"
 )
 
+// Config is the configuration for the small IDP application.
 type Config struct {
 	AccessTokenLifetime time.Duration
 	Addr                string
 	DatabaseURL         string
 	Issuer              issuer.Issuer
+	SessionLifetime     time.Duration
 }
 
 var (
 	ErrInvalidAccessTokenLifetime = errors.New("invalid SMALLIDP_ACCESS_TOKEN_LIFETIME")
 	ErrInvalidIssuer              = errors.New("invalid SMALLIDP_ISSUER")
+	ErrInvalidSessionLifetime     = errors.New("invalid SMALLIDP_SESSION_LIFETIME")
 )
 
 var defaultIssuer = issuer.MustParse("http://localhost:8080")
@@ -32,6 +35,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Addr:                ":8080",
 		DatabaseURL:         "postgresql://smallidp:smallidp@localhost:5432/smallidp",
 		Issuer:              defaultIssuer,
+		SessionLifetime:     time.Hour,
 	}
 
 	if v := getenv("SMALLIDP_ACCESS_TOKEN_LIFETIME"); v != "" {
@@ -61,6 +65,19 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
 		}
 		cfg.Issuer = i
+	}
+
+	if v := getenv("SMALLIDP_SESSION_LIFETIME"); v != "" {
+		lifetime, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: %w", ErrInvalidSessionLifetime, err)
+		}
+
+		if lifetime <= 0 {
+			return Config{}, fmt.Errorf("%w: value is not positive", ErrInvalidSessionLifetime)
+		}
+
+		cfg.SessionLifetime = lifetime
 	}
 
 	return cfg, nil

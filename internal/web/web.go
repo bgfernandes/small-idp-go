@@ -47,6 +47,8 @@ type Server struct {
 	csrf              *http.CrossOriginProtection
 	issuer            issuer.Issuer
 	log               *slog.Logger
+	now               func() time.Time
+	sessionLifetime   time.Duration
 	sessionStore      SessionStore
 	userAuthenticator UserAuthenticator
 }
@@ -56,6 +58,8 @@ type Config struct {
 	ClientGetter      ClientGetter
 	Issuer            issuer.Issuer
 	Log               *slog.Logger
+	Now               func() time.Time
+	SessionLifetime   time.Duration
 	SessionStore      SessionStore
 	UserAuthenticator UserAuthenticator
 }
@@ -76,6 +80,14 @@ func NewServer(
 		return nil, errors.New("Config.Log is required")
 	}
 
+	if config.Now == nil {
+		return nil, errors.New("Config.Now is required")
+	}
+
+	if config.SessionLifetime <= 0 {
+		return nil, errors.New("Config.SessionLifetime must be a positive value")
+	}
+
 	if config.SessionStore == nil {
 		return nil, errors.New("Config.SessionStore is required")
 	}
@@ -94,6 +106,8 @@ func NewServer(
 		csrf:              csrf,
 		issuer:            config.Issuer,
 		log:               config.Log,
+		now:               config.Now,
+		sessionLifetime:   config.SessionLifetime,
 		sessionStore:      config.SessionStore,
 		userAuthenticator: config.UserAuthenticator,
 	}, nil
