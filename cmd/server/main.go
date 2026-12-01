@@ -72,6 +72,7 @@ func run() error {
 	webServer, err := web.NewServer(
 		web.Config{
 			ClientGetter:      clientStore,
+			SessionStore:      postgres.NewSessionStore(db, time.Now),
 			Issuer:            cfg.Issuer,
 			Log:               slog.With("component", "Web"),
 			UserAuthenticator: postgres.NewUserStore(db, postgres.DefaultPasswordHashCost),

@@ -4,11 +4,33 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/bgfernandes/small-idp-go/internal/client"
 	"github.com/bgfernandes/small-idp-go/internal/issuer"
+	"github.com/bgfernandes/small-idp-go/internal/session"
 	"github.com/bgfernandes/small-idp-go/internal/user"
 )
+
+type fakeSessionStore struct {
+	authenticate func(ctx context.Context, token string) (session.Session, error)
+	create       func(ctx context.Context, userID string, expiresAt time.Time) (session.Session, string, error)
+}
+
+func (f *fakeSessionStore) Authenticate(
+	ctx context.Context,
+	token string,
+) (session.Session, error) {
+	return f.authenticate(ctx, token)
+}
+
+func (f *fakeSessionStore) Create(
+	ctx context.Context,
+	userID string,
+	expiresAt time.Time,
+) (session.Session, string, error) {
+	return f.create(ctx, userID, expiresAt)
+}
 
 type fakeUserAuthenticator struct {
 	authenticate func(ctx context.Context, email, password string) (user.User, error)
@@ -36,6 +58,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 	t.Parallel()
 
 	clientGetter := &fakeClientGetter{}
+	sessionStore := &fakeSessionStore{}
 	userAuthenticator := &fakeUserAuthenticator{}
 
 	validIssuer, err := issuer.Parse("http://localhost:8080")
@@ -50,6 +73,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 		clientGetter      ClientGetter
 		issuer            issuer.Issuer
 		log               *slog.Logger
+		sessionStore      SessionStore
 		userAuthenticator UserAuthenticator
 		wantErr           bool
 	}{
@@ -58,6 +82,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      nil,
 			issuer:            validIssuer,
 			log:               log,
+			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
 		},
@@ -66,6 +91,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            issuer.Issuer{},
 			log:               log,
+			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
 		},
@@ -74,6 +100,16 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               nil,
+			sessionStore:      sessionStore,
+			userAuthenticator: userAuthenticator,
+			wantErr:           true,
+		},
+		{
+			name:              "nil sessionStore",
+			clientGetter:      clientGetter,
+			issuer:            validIssuer,
+			log:               log,
+			sessionStore:      nil,
 			userAuthenticator: userAuthenticator,
 			wantErr:           true,
 		},
@@ -82,6 +118,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               log,
+			sessionStore:      sessionStore,
 			userAuthenticator: nil,
 			wantErr:           true,
 		},
@@ -90,6 +127,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 			clientGetter:      clientGetter,
 			issuer:            validIssuer,
 			log:               log,
+			sessionStore:      sessionStore,
 			userAuthenticator: userAuthenticator,
 			wantErr:           false,
 		},
@@ -102,6 +140,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 				ClientGetter:      tt.clientGetter,
 				Issuer:            tt.issuer,
 				Log:               tt.log,
+				SessionStore:      tt.sessionStore,
 				UserAuthenticator: tt.userAuthenticator,
 			})
 			if (err != nil) != tt.wantErr {
@@ -114,6 +153,7 @@ func TestNewServerRequiredDependencies(t *testing.T) {
 type testServerOptions struct {
 	clientGetter      ClientGetter
 	issuer            string
+	sessionStore      SessionStore
 	userAuthenticator UserAuthenticator
 }
 
@@ -126,6 +166,10 @@ func newTestServer(t *testing.T, opts testServerOptions) *Server {
 
 	if opts.issuer == "" {
 		opts.issuer = "http://localhost:8080"
+	}
+
+	if opts.sessionStore == nil {
+		opts.sessionStore = &fakeSessionStore{}
 	}
 
 	if opts.userAuthenticator == nil {
@@ -148,6 +192,7 @@ func newTestServer(t *testing.T, opts testServerOptions) *Server {
 			ClientGetter:      opts.clientGetter,
 			Issuer:            i,
 			Log:               log,
+			SessionStore:      opts.sessionStore,
 			UserAuthenticator: opts.userAuthenticator,
 		},
 	)

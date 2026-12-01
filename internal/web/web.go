@@ -9,9 +9,11 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/bgfernandes/small-idp-go/internal/client"
 	"github.com/bgfernandes/small-idp-go/internal/issuer"
+	"github.com/bgfernandes/small-idp-go/internal/session"
 	"github.com/bgfernandes/small-idp-go/internal/user"
 )
 
@@ -22,6 +24,16 @@ var templates = template.Must(template.ParseFS(embedTemplates, "templates/*.html
 // ClientGetter is an interface for retrieving OAuth/OIDC clients.
 type ClientGetter interface {
 	Get(ctx context.Context, clientID string) (client.Client, error)
+}
+
+// SessionStore is an interface for creating and authenticating sessions.
+type SessionStore interface {
+	Authenticate(ctx context.Context, token string) (session.Session, error)
+	Create(
+		ctx context.Context,
+		userID string,
+		expiresAt time.Time,
+	) (se session.Session, token string, err error)
 }
 
 // UserAuthenticator is an interface for authenticating users.
@@ -35,6 +47,7 @@ type Server struct {
 	csrf              *http.CrossOriginProtection
 	issuer            issuer.Issuer
 	log               *slog.Logger
+	sessionStore      SessionStore
 	userAuthenticator UserAuthenticator
 }
 
@@ -43,6 +56,7 @@ type Config struct {
 	ClientGetter      ClientGetter
 	Issuer            issuer.Issuer
 	Log               *slog.Logger
+	SessionStore      SessionStore
 	UserAuthenticator UserAuthenticator
 }
 
@@ -62,6 +76,10 @@ func NewServer(
 		return nil, errors.New("Config.Log is required")
 	}
 
+	if config.SessionStore == nil {
+		return nil, errors.New("Config.SessionStore is required")
+	}
+
 	if config.UserAuthenticator == nil {
 		return nil, errors.New("Config.UserAuthenticator is required")
 	}
@@ -76,6 +94,7 @@ func NewServer(
 		csrf:              csrf,
 		issuer:            config.Issuer,
 		log:               config.Log,
+		sessionStore:      config.SessionStore,
 		userAuthenticator: config.UserAuthenticator,
 	}, nil
 }
