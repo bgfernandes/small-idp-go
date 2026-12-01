@@ -26,12 +26,18 @@ type ClientGetter interface {
 	Get(ctx context.Context, clientID string) (client.Client, error)
 }
 
-// SessionStore is an interface for creating and authenticating sessions.
+// SessionStore is an interface for the session operations the handlers need.
 type SessionStore interface {
 	Authenticate(ctx context.Context, token string) (session.Session, error)
 	Create(
 		ctx context.Context,
 		userID string,
+		expiresAt time.Time,
+	) (se session.Session, token string, err error)
+	Delete(ctx context.Context, sessionID string) error
+	UpdateAuthTimes(
+		ctx context.Context,
+		sessionID string,
 		expiresAt time.Time,
 	) (se session.Session, token string, err error)
 }

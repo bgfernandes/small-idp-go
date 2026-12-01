@@ -13,8 +13,10 @@ import (
 )
 
 type fakeSessionStore struct {
-	authenticate func(ctx context.Context, token string) (session.Session, error)
-	create       func(ctx context.Context, userID string, expiresAt time.Time) (session.Session, string, error)
+	authenticate    func(ctx context.Context, token string) (session.Session, error)
+	create          func(ctx context.Context, userID string, expiresAt time.Time) (session.Session, string, error)
+	delete          func(ctx context.Context, sessionID string) error
+	updateAuthTimes func(ctx context.Context, sessionID string, expiresAt time.Time) (session.Session, string, error)
 }
 
 func (f *fakeSessionStore) Authenticate(
@@ -30,6 +32,18 @@ func (f *fakeSessionStore) Create(
 	expiresAt time.Time,
 ) (session.Session, string, error) {
 	return f.create(ctx, userID, expiresAt)
+}
+
+func (f *fakeSessionStore) Delete(ctx context.Context, sessionID string) error {
+	return f.delete(ctx, sessionID)
+}
+
+func (f *fakeSessionStore) UpdateAuthTimes(
+	ctx context.Context,
+	sessionID string,
+	expiresAt time.Time,
+) (session.Session, string, error) {
+	return f.updateAuthTimes(ctx, sessionID, expiresAt)
 }
 
 type fakeUserAuthenticator struct {

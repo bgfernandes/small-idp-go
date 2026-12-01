@@ -108,3 +108,61 @@ func (s *SessionStore) Authenticate(ctx context.Context, token string) (session.
 	}
 	return se, nil
 }
+
+// UpdateAuthTimes updates the AuthTime and ExpiresAt of a session, and regenerates the token. It
+// will return a session.ErrInvalidSession if the session is not found or was deleted, this can
+// happen as a result of a race condition.
+func (s *SessionStore) UpdateAuthTimes(
+	ctx context.Context,
+	sessionID string,
+	expiresAt time.Time,
+) (session.Session, string, error) {
+	newToken := rand.Text()
+	newTokenHash := hashSecret(newToken)
+
+	query := `
+	UPDATE sessions
+	SET auth_time = $1, 
+	    expires_at = $2,
+	    token_hash = $3,
+	    updated_at = now()
+	WHERE id = $4
+	      AND deleted_at IS NULL
+	RETURNING ` + sessionColumns
+
+	row := s.db.QueryRowContext(
+		ctx,
+		query,
+		s.now(),
+		expiresAt,
+		newTokenHash,
+		sessionID,
+	)
+
+	updatedSession, err := scanSession(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return session.Session{}, "", session.ErrInvalidSession
+		}
+		return session.Session{}, "", fmt.Errorf("update auth times: %w", err)
+	}
+	return updatedSession, newToken, nil
+}
+
+// Delete soft deletes a session by its ID. It is idempotent and will not return an error if the
+// session is not found or was already deleted.
+func (s *SessionStore) Delete(ctx context.Context, sessionID string) error {
+	query := `
+	UPDATE sessions
+	SET deleted_at = $1,
+	    updated_at = now()
+	WHERE id = $2
+	      AND deleted_at IS NULL
+	`
+
+	_, err := s.db.ExecContext(ctx, query, s.now(), sessionID)
+	if err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
+}

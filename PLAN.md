@@ -251,11 +251,21 @@ Decided 2026-11-30, re-authentication keeps the session. `sid` exists for logout
 
 A row never changes its user: a different user, or no valid session, means a fresh row and a fresh cookie. That is what closes session fixation here, since there are no anonymous sessions to upgrade.
 
-The user check belongs inside the write, `UPDATE ... WHERE id = $1 AND user_id = $2`, so the invariant is atomic and enforced by the store rather than by each handler. Rotating the cookie token on re-authentication was considered and deferred: it defends against a token leaked earlier, not against fixation, and is noted here as a later hardening. `deleted_at` is a soft delete kept for phase 3 logout and back-channel notification.
+Revised 2026-12-01 after a detour through one fat store method that did everything: the policy lives in the `/login` handler and the store offers single guarded statements. `UpdateAuthTimes` sets `auth_time` and `expires_at` by `id`, guarded only by `deleted_at IS NULL`, and maps zero rows to `ErrInvalidSession` so the handler falls back to `Create`. `Delete` is an idempotent soft delete with the same guard, so a repeat never overwrites the first `deleted_at`.
+
+Why those guards and not others. A `user_id` predicate was first argued as an atomicity need, wrongly: a row never changes its user and the handler compares the user it read, so nothing can differ between its read and its write.
+
+The `deleted_at` guard matters because the bcrypt check sits between the cookie read and the write, and a logout in another tab during that window would otherwise hand the user a cookie for a dead session. An `expires_at` guard would only catch a session expiring inside that same window, and such a session is simply extended after a verified password.
+
+The token rotates in `UpdateAuthTimes`, reversing the deferral above: a copy leaked earlier stops working at the next re-authentication and cannot ride a fresh `auth_time` past a `max_age` check. The handler must set the new cookie on a same-user login too. `deleted_at` is a soft delete kept for phase 3 logout and back-channel notification.
 
 Tests are integration tests with a fixed clock: the create and authenticate round trip compared with `reflect.DeepEqual`, `auth_time` equal to the injected clock, and unknown, expired and deleted tokens all `ErrInvalidSession`. The stored `token_hash` is checked against a SHA-256 hex computed in the test itself, not through the store's function, so the column format is pinned: changing it would silently invalidate every stored client secret and session.
 
+`UpdateAuthTimes` is tested for the two properties it exists for, the same `id` comes back and the old token stops authenticating while the new one works, plus the expired row documenting the in-window extension. `Delete` is tested by read-back: a second delete on a later clock leaves the first `deleted_at` in place, the one assertion that fails if the guard is removed.
+
 Lessons: `database/sql` refuses to scan a NULL into `time.Time`, so a nullable column needs `sql.Null[time.Time]` or a pointer, found by probe before any test ran. `time.Now()` has microsecond resolution on macOS and nanosecond on Linux, while `timestamptz` keeps microseconds, so a round-trip equality on a wall-clock time passes locally and fails in CI; a fixed clock with whole seconds avoids it. A variable named after an imported package hides the package for the rest of the function.
+
+Deciding whether an `UPDATE` matched anything is `ExecContext` plus `RowsAffected`, not `RETURNING` into a discarded scan, and it is only needed when a caller cares.
 
 ### Phase 3 — Lifecycle
 
