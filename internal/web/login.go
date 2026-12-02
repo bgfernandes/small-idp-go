@@ -39,9 +39,6 @@ func (s *Server) handleGetLogin(w http.ResponseWriter, _ *http.Request) {
 }
 
 const maxLoginRequestBytes = 1024 * 10 // 10KB
-// draft-ietf-httpbis-rfc6265bis §4.1.3.2 says that a cookie prefixed with "__Host-" "will have
-// been set with a Secure attribute, a Path attribute with a value of /, and no Domain attribute"
-const sessionCookieName = "__Host-small_idp_session"
 
 func (s *Server) getOrCreateSessionAndToken(
 	r *http.Request,
@@ -49,9 +46,9 @@ func (s *Server) getOrCreateSessionAndToken(
 ) (session.Session, string, error) {
 	expiresAt := s.now().Add(s.sessionLifetime)
 
-	cookie, err := r.Cookie(sessionCookieName)
-	if err == nil {
-		existingSession, err := s.sessionStore.Authenticate(r.Context(), cookie.Value)
+	cookie := readSessionCookie(r)
+	if cookie != "" {
+		existingSession, err := s.sessionStore.Authenticate(r.Context(), cookie)
 
 		switch {
 		case errors.Is(err, session.ErrInvalidSession):

@@ -163,3 +163,17 @@ func (s *Server) writeHTMLTemplate(w http.ResponseWriter, status int, name strin
 		s.log.Debug("write HTML template", slog.String("template", name), slog.Any("err", err))
 	}
 }
+
+// draft-ietf-httpbis-rfc6265bis §4.1.3.2 says that a cookie prefixed with "__Host-" "will have
+// been set with a Secure attribute, a Path attribute with a value of /, and no Domain attribute"
+const sessionCookieName = "__Host-small_idp_session"
+
+// readSessionCookie reads the session cookie from the request, and returns an empty string if the
+// cookie is not found or there is an error reading it.
+func readSessionCookie(r *http.Request) string {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return ""
+	}
+	return cookie.Value
+}
