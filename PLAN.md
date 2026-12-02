@@ -160,7 +160,7 @@ Ships browser login.
 - [ ] `GET /.well-known/openid-configuration` (OIDC Discovery §3, §4), added now that its required fields are true. Same handler and same body as `/.well-known/oauth-authorization-server`: RFC 9068 §4 says the values MUST be consistent across the two publication methods.
   - New fields in both documents: `authorization_endpoint`, `userinfo_endpoint`, `response_types_supported: ["code"]`, `subject_types_supported: ["public"]` (public only for now; pairwise is an optional add-on, see phase 3), `id_token_signing_alg_values_supported`, `scopes_supported` including `openid`, `code_challenge_methods_supported: ["S256"]` (RFC 8414 §2: if omitted, the server does not support PKCE), and `authorization_code` added to `grant_types_supported`.
   - Known gap until phase 3: Discovery §3 says `id_token_signing_alg_values_supported` MUST include RS256, and this phase can only list ES256.
-- [ ] Server-side IdP session: type, store and migration are in (2.4); the cookie (`HttpOnly`, `Secure`, `SameSite=Lax`), the `/login` and `/authorize` wiring, honouring `prompt=none` and `prompt=login`, and `max_age` re-authentication are not. The parameters are already parsed and `select_account` already refused, see 2.3.
+- [ ] Server-side IdP session: type, store, migration, the `__Host-` cookie and the `POST /login` wiring are in (2.4); the `/authorize` check, honouring `prompt=none` and `prompt=login`, and `max_age` re-authentication are not. The parameters are already parsed and `select_account` already refused, see 2.3.
 - [ ] Tests: full code flow driven with `httptest` and a cookie jar, PKCE failure cases, `nonce` round-trip, single-use code, `redirect_uri` mismatch.
 
 Go topics: `html/template`, cookies and sessions, `context`, `time` handling, `errors.Is` / `errors.As`, `golang.org/x/crypto/bcrypt` and why a password hash is not a secret hash, reading a secret from stdin in a CLI.
@@ -187,7 +187,7 @@ The cost is injected through the store constructor so integration tests run at `
 
 Decided 2026-11-16, before the session cookie and `/authorize` exist. The page is a thin caller of `UserStore.Authenticate` and lives in a new package, `internal/web`, which holds the browser-facing HTML (login now, consent and an error page later), parses its embedded templates once at package init with `embed`, `template.ParseFS` and `template.Must` (a bad template is a programmer error, and since `html/template` runs its escaper on first execution, the `GET /login` test is what turns an escaping error into a test failure), and exposes its routes for `cmd/server` to compose with `httpapi` on one mux.
 
-Behaviour: `GET /login` renders the form; `POST /login` reads `r.PostForm` through the same `MaxBytesReader` pattern as the token endpoint, calls `Authenticate` with the submitted email verbatim (no format validation at login), and on success returns a 200 page with the email, a placeholder until the session cookie bullet.
+Behaviour: `GET /login` renders the form; `POST /login` reads `r.PostForm` through the same `MaxBytesReader` pattern as the token endpoint, calls `Authenticate` with the submitted email verbatim (no format validation at login), and on success starts the session described in 2.4, sets its cookie and returns a 200 page with the email, a placeholder until the redirect back to `/authorize`.
 
 A failed login is 200 with the form and one generic message for unknown email and wrong password alike, so the page does not reopen the enumeration oracle the store closes. A 401 would need `WWW-Authenticate` (RFC 9110 §15.5.2), which makes no sense for a form.
 
@@ -237,9 +237,9 @@ The handler's valid path has no test until then, deliberately: once a session ex
 
 Still to do: the session cookie check against the store in 2.4, with a redirect to `/login` carrying only the original query string and back, so there is no redirect target to validate, then the authorization code store and the code itself.
 
-### 2.4 Login session store
+### 2.4 Login session store and cookie
 
-`internal/session` holds the `Session` type and `ErrInvalidSession`; `postgres.SessionStore` sits beside the user and client stores; migration `00008_create_sessions.sql` creates `sessions` with `id`, `token_hash` (unique), `user_id` (foreign key, `ON DELETE CASCADE` so deleting a user ends their sessions), `auth_time`, `expires_at`, `created_at`, `updated_at` and a nullable `deleted_at`. The consumer-side interface is declared in `internal/web` when the handlers arrive.
+`internal/session` holds the `Session` type and `ErrInvalidSession`; `postgres.SessionStore` sits beside the user and client stores; migration `00008_create_sessions.sql` creates `sessions` with `id`, `token_hash` (unique), `user_id` (foreign key, `ON DELETE CASCADE` so deleting a user ends their sessions), `auth_time`, `expires_at`, `created_at`, `updated_at` and a nullable `deleted_at`. The consumer-side interface, `web.SessionStore`, names the four methods the handlers call.
 
 A session has two identifiers on purpose. `id` is public: it becomes the `sid` claim and appears in logs. The token is the secret the cookie carries, generated with `crypto/rand` and stored only as its SHA-256 hex through the `hashSecret` the client secrets use, now in `postgres.go`. A dumped table hijacks nothing and an ID token leaks no cookie.
 
@@ -257,7 +257,15 @@ Why those guards and not others. A `user_id` predicate was first argued as an at
 
 The `deleted_at` guard matters because the bcrypt check sits between the cookie read and the write, and a logout in another tab during that window would otherwise hand the user a cookie for a dead session. An `expires_at` guard would only catch a session expiring inside that same window, and such a session is simply extended after a verified password.
 
-The token rotates in `UpdateAuthTimes`, reversing the deferral above: a copy leaked earlier stops working at the next re-authentication and cannot ride a fresh `auth_time` past a `max_age` check. The handler must set the new cookie on a same-user login too. `deleted_at` is a soft delete kept for phase 3 logout and back-channel notification.
+The token rotates in `UpdateAuthTimes`, reversing the deferral above: a copy leaked earlier stops working at the next re-authentication and cannot ride a fresh `auth_time` past a `max_age` check. The handler sets the new cookie on a same-user login too. `deleted_at` is a soft delete kept for phase 3 logout and back-channel notification.
+
+Decided 2026-12-02, the cookie. `POST /login` sets `__Host-small_idp_session` with `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain` and a `Max-Age` equal to `SMALLIDP_SESSION_LIFETIME`, so the cookie and the row expire together. The `__Host-` prefix makes the browser enforce the last three (draft-ietf-httpbis-rfc6265bis §4.1.3.2), which is why the name carries it. Whether a `Secure` cookie is stored on plain-http `localhost` is browser-specific and still to be checked in devtools.
+
+The policy is a tagless `switch` in one `Server` method, run after the password check so the window between the cookie read and the write is the bcrypt call and nothing more. Four outcomes: no usable session falls through to `Create`; a database error is a 500; another user's session is deleted first, ignoring the error, since a failing `Delete` means the `Create` fails next anyway; the same user gets `UpdateAuthTimes`, falling through to `Create` only on `ErrInvalidSession`.
+
+Every path ends in the one `Create` call at the bottom of the method. The first draft had five copies of the create-and-500 block because each branch of an `if` chain created its own row; moving the decision into the `switch` and the creation after it removed them.
+
+Handler tests build a server per subtest, because captured variables in a fake shared by parallel subtests are a data race, and record the arguments each fake receives, with the zero value doubling as "not called". Each row pins the cookie value and its five attributes, the status, and that the database error text never reaches the page. One row per store error, and one pinning that a `Delete` error is ignored.
 
 Tests are integration tests with a fixed clock: the create and authenticate round trip compared with `reflect.DeepEqual`, `auth_time` equal to the injected clock, and unknown, expired and deleted tokens all `ErrInvalidSession`. The stored `token_hash` is checked against a SHA-256 hex computed in the test itself, not through the store's function, so the column format is pinned: changing it would silently invalidate every stored client secret and session.
 
@@ -266,6 +274,8 @@ Tests are integration tests with a fixed clock: the create and authenticate roun
 Lessons: `database/sql` refuses to scan a NULL into `time.Time`, so a nullable column needs `sql.Null[time.Time]` or a pointer, found by probe before any test ran. `time.Now()` has microsecond resolution on macOS and nanosecond on Linux, while `timestamptz` keeps microseconds, so a round-trip equality on a wall-clock time passes locally and fails in CI; a fixed clock with whole seconds avoids it. A variable named after an imported package hides the package for the rest of the function.
 
 Deciding whether an `UPDATE` matched anything is `ExecContext` plus `RowsAffected`, not `RETURNING` into a discarded scan, and it is only needed when a caller cares.
+
+A `:=` in an `if` init declares a variable scoped over the whole `if` / `else if` / `else` chain, so a late `else` assigns to it, and a forgotten error check there compiles because the condition already read the variable. A tagless `switch` with cases in dependency order replaces an `if` chain on two variables. A bool is tested with `!x`, never `x != true`.
 
 ### Phase 3 — Lifecycle
 

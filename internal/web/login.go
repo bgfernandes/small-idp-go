@@ -2,10 +2,12 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
 
+	"github.com/bgfernandes/small-idp-go/internal/session"
 	"github.com/bgfernandes/small-idp-go/internal/user"
 )
 
@@ -37,6 +39,55 @@ func (s *Server) handleGetLogin(w http.ResponseWriter, _ *http.Request) {
 }
 
 const maxLoginRequestBytes = 1024 * 10 // 10KB
+// draft-ietf-httpbis-rfc6265bis §4.1.3.2 says that a cookie prefixed with "__Host-" "will have
+// been set with a Secure attribute, a Path attribute with a value of /, and no Domain attribute"
+const sessionCookieName = "__Host-small_idp_session"
+
+func (s *Server) getOrCreateSessionAndToken(
+	r *http.Request,
+	userID string,
+) (session.Session, string, error) {
+	expiresAt := s.now().Add(s.sessionLifetime)
+
+	cookie, err := r.Cookie(sessionCookieName)
+	if err == nil {
+		existingSession, err := s.sessionStore.Authenticate(r.Context(), cookie.Value)
+
+		switch {
+		case errors.Is(err, session.ErrInvalidSession):
+			// Session is invalid, fall through to create a new session
+		case err != nil:
+			// Database error
+			return session.Session{}, "", fmt.Errorf("authenticate session: %w", err)
+		case existingSession.UserID != userID:
+			// Session does not match the user, delete it
+			_ = s.sessionStore.Delete(r.Context(), existingSession.ID)
+			// Fall through to create a new session
+		default:
+			// Session matches the user, update the session times and return it
+			updatedSession, updatedToken, err := s.sessionStore.UpdateAuthTimes(
+				r.Context(),
+				existingSession.ID,
+				expiresAt,
+			)
+			if err == nil {
+				return updatedSession, updatedToken, nil
+			}
+			if !errors.Is(err, session.ErrInvalidSession) {
+				return session.Session{}, "", fmt.Errorf("update session auth times: %w", err)
+			}
+			// Fall through to create a new session if the session is invalid, it means that the
+			// session was deleted in between the authenticate and update auth times calls
+		}
+	}
+
+	newSession, newToken, err := s.sessionStore.Create(r.Context(), userID, expiresAt)
+	if err != nil {
+		return session.Session{}, "", fmt.Errorf("create session: %w", err)
+	}
+
+	return newSession, newToken, nil
+}
 
 func (s *Server) handlePostLogin(w http.ResponseWriter, r *http.Request) {
 	// Body type must be application/x-www-form-urlencoded
@@ -75,6 +126,23 @@ func (s *Server) handlePostLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeLoginPage(w, http.StatusInternalServerError, email, "Internal Server Error.")
 		return
 	}
+
+	_, token, err := s.getOrCreateSessionAndToken(r, u.ID)
+	if err != nil {
+		s.log.Error("get or create session and token", slog.Any("err", err))
+		s.writeLoginPage(w, http.StatusInternalServerError, email, "Internal Server Error.")
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(s.sessionLifetime.Seconds()),
+		SameSite: http.SameSiteLaxMode,
+		Secure:   true,
+		HttpOnly: true,
+	})
 
 	s.writeHTMLTemplate(
 		w,
