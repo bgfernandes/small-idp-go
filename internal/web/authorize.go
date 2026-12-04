@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bgfernandes/small-idp-go/internal/client"
 	"github.com/bgfernandes/small-idp-go/internal/scope"
+	"github.com/bgfernandes/small-idp-go/internal/session"
 )
 
 type authorizeError struct {
@@ -455,20 +457,86 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cookie := readSessionCookie(r)
+	var existingSession session.Session
+	var loggedIn bool
+	if cookie != "" {
+		existingSession, err = s.sessionStore.Authenticate(r.Context(), cookie)
+		if err != nil && !errors.Is(err, session.ErrInvalidSession) {
+			s.redirectWithError(w, r, redirectURI, state, err)
+			return
+		}
+		loggedIn = err == nil
+	}
+
+	// The user needs to authenticate if not logged in, or re-authenticate if the prompt is "login",
+	// or if max_age is required and has expired.
+	needsLogin := slices.Contains(prompts, "login") || !loggedIn ||
+		(maxAgeRequired && s.now().Sub(existingSession.AuthTime) > maxAge)
+
+	// if prompt none but the user needs to authenticate, return error login_required as per OIDC
+	// Core §3.1.2.6
+	if slices.Contains(prompts, "none") && needsLogin {
+		s.redirectWithError(w, r, redirectURI, state, &authorizeError{
+			code:        "login_required",
+			description: "login required",
+		})
+		return
+	}
+
+	// if the user is not authenticated, or the prompt is "login", or max_age is required and has
+	// expired, redirect to login, and after login, redirect back to
+	// this endpoint with the same parameters, taking care to prevent open-redirection attacks
+	if needsLogin {
+		// erase the existing cookie from the browser if sessionStore.Authenticate failed to prevent
+		// the cost of rechecking an invalid cookie if the user gets back to /authorize before
+		// authenticating
+		if cookie != "" && !loggedIn {
+			writeSessionCookie(w, "", -1)
+		}
+
+		// Remove prompt=login and max_age=0 from the request to prevent the user from entering a
+		// login loop
+		if slices.Contains(prompts, "login") {
+			promptsWithoutLogin := slices.DeleteFunc(
+				slices.Clone(prompts),
+				func(prompt string) bool {
+					return prompt == "login"
+				},
+			)
+			if len(promptsWithoutLogin) > 0 {
+				query.Set("prompt", strings.Join(promptsWithoutLogin, " "))
+			} else {
+				query.Del("prompt")
+			}
+		}
+		if maxAgeRequired && maxAge == 0 {
+			query.Del("max_age")
+		}
+
+		loginRedirectURI := fmt.Sprintf(
+			"%s?%s",
+			s.issuer.Path("login"),
+			url.Values{"authorize_params": {query.Encode()}}.Encode(),
+		)
+		http.Redirect(w, r, loginRedirectURI, http.StatusFound)
+		return
+	}
+
 	// TODO: Remove this:
 	_ = nonce
-	_ = prompts
-	_ = maxAge
-	_ = maxAgeRequired
 
-	// TODO: Check here if the user is authenticated
+	// TODO: if the user is authenticated, but didn't already consent, and prompt is "none", return
+	// error consent_required as per OIDC Core §3.1.2.6
 
-	// TODO: if the user is authenticated, redirect to a consent screen, and after consent, generate
-	// and save the code along with client_id, redirect_uri, code_challenge, nonce, sub, auth_time,
-	// granted scopes in a single-use, short TTL code store.
+	// TODO: if the user is authenticated, but didn't already consent, redirect to a consent screen,
+	// and after consent, generate and save the code along with client_id, redirect_uri,
+	// code_challenge, nonce, sub, auth_time, granted scopes in a single-use, short TTL code store.
 
-	// TODO: if the user is not authenticated, redirect to login, and after login, redirect back to
-	// this endpoint with the same parameters, taking care to prevent open-redirection attacks
+	// TODO: when building the ID Token, always add the auth_time claim. According to OIDC Core
+	// §2, auth_time is required when max_age is present, otherwise it is optional. Since we
+	// are removing max_age=0 from the request when coming back from the login page, we should
+	// always add the auth_time claim.
 
 	// TODO remove this error response, because it is just a placeholder until the above is
 	// implemented. RFC 6749 §4.1.2.1 defines error code temporarily_unavailable for a server that

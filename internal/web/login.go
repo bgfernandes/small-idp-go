@@ -131,15 +131,7 @@ func (s *Server) handlePostLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/",
-		MaxAge:   int(s.sessionLifetime.Seconds()),
-		SameSite: http.SameSiteLaxMode,
-		Secure:   true,
-		HttpOnly: true,
-	})
+	writeSessionCookie(w, token, int(s.sessionLifetime.Seconds()))
 
 	s.writeHTMLTemplate(
 		w,

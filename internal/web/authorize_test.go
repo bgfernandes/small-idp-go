@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bgfernandes/small-idp-go/internal/client"
+	"github.com/bgfernandes/small-idp-go/internal/session"
 )
 
 func assertRedirectWithError(
@@ -306,46 +310,70 @@ func TestAuthorizeNonRedirectionErrors(t *testing.T) {
 func TestAuthorizeRedirectedErrors(t *testing.T) {
 	t.Parallel()
 
+	now := time.Now()
+	sessionAgeSeconds := 300
+	authTime := now.Add(-time.Duration(sessionAgeSeconds) * time.Second)
+	expiresAt := now.Add(time.Hour)
+
 	webServer := newTestServer(
 		t,
-		testServerOptions{clientGetter: &fakeClientGetter{
-			get: func(ctx context.Context, id string) (client.Client, error) {
-				if id == "correct-client-id" {
-					return client.Client{
-						ID: "correct-client-id",
-						GrantTypes: []client.GrantType{
-							client.GrantTypeAuthorizationCode,
-							client.GrantTypeClientCredentials,
-						},
-						RedirectionURIs: []string{
-							"https://example.com/a",
-							"https://example.com/a/b",
-							"https://example.com/a?query=b%20c",
-						},
-						Scopes: []string{"openid", "profile", "email"},
-					}, nil
-				}
-				if id == "unauthorized-client-id" {
-					return client.Client{
-						ID: "unauthorized-client-id",
-						GrantTypes: []client.GrantType{
-							client.GrantTypeClientCredentials,
-						},
-						RedirectionURIs: []string{
-							"https://example.com/a",
-							"https://example.com/a/b",
-							"https://example.com/a?query=b%20c",
-						},
-						Scopes: []string{"openid", "profile", "email"},
-					}, nil
-				}
-				return client.Client{}, client.ErrNotFound
+		testServerOptions{
+			clientGetter: &fakeClientGetter{
+				get: func(ctx context.Context, id string) (client.Client, error) {
+					if id == "correct-client-id" {
+						return client.Client{
+							ID: "correct-client-id",
+							GrantTypes: []client.GrantType{
+								client.GrantTypeAuthorizationCode,
+								client.GrantTypeClientCredentials,
+							},
+							RedirectionURIs: []string{
+								"https://example.com/a",
+								"https://example.com/a/b",
+								"https://example.com/a?query=b%20c",
+							},
+							Scopes: []string{"openid", "profile", "email"},
+						}, nil
+					}
+					if id == "unauthorized-client-id" {
+						return client.Client{
+							ID: "unauthorized-client-id",
+							GrantTypes: []client.GrantType{
+								client.GrantTypeClientCredentials,
+							},
+							RedirectionURIs: []string{
+								"https://example.com/a",
+								"https://example.com/a/b",
+								"https://example.com/a?query=b%20c",
+							},
+							Scopes: []string{"openid", "profile", "email"},
+						}, nil
+					}
+					return client.Client{}, client.ErrNotFound
+				},
 			},
-		}},
+			now: func() time.Time { return now },
+			sessionStore: &fakeSessionStore{
+				authenticate: func(ctx context.Context, token string) (session.Session, error) {
+					if token == "valid-session-token" {
+						return session.Session{
+							ID:        "valid-session-id",
+							AuthTime:  authTime,
+							ExpiresAt: expiresAt,
+						}, nil
+					}
+					if token == "authenticate-db-error" {
+						return session.Session{}, errors.New("database error")
+					}
+					return session.Session{}, session.ErrInvalidSession
+				},
+			},
+		},
 	)
 
 	tests := []struct {
 		name            string
+		cookieValue     string
 		query           url.Values
 		wantRedirectURL string
 		wantError       authorizeError
@@ -870,6 +898,85 @@ func TestAuthorizeRedirectedErrors(t *testing.T) {
 			},
 			wantState: "some-state",
 		},
+		{
+			name: "session store db error",
+			query: url.Values{
+				"client_id":             {"correct-client-id"},
+				"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+				"code_challenge_method": {"S256"},
+				"response_type":         {"code"},
+				"redirect_uri":          {"https://example.com/a"},
+				"scope":                 {"openid profile email"},
+				"state":                 {"some-state"},
+			},
+			cookieValue:     "authenticate-db-error",
+			wantRedirectURL: "https://example.com/a",
+			wantError: authorizeError{
+				code:        "server_error",
+				description: "internal server error",
+			},
+			wantState: "some-state",
+		},
+		{
+			name: "prompt none and user not logged in",
+			query: url.Values{
+				"client_id":             {"correct-client-id"},
+				"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+				"code_challenge_method": {"S256"},
+				"response_type":         {"code"},
+				"redirect_uri":          {"https://example.com/a"},
+				"scope":                 {"openid profile email"},
+				"state":                 {"some-state"},
+				"prompt":                {"none"},
+			},
+			wantRedirectURL: "https://example.com/a",
+			wantError: authorizeError{
+				code:        "login_required",
+				description: "login required",
+			},
+			wantState: "some-state",
+		},
+		{
+			name: "prompt none and invalid session",
+			query: url.Values{
+				"client_id":             {"correct-client-id"},
+				"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+				"code_challenge_method": {"S256"},
+				"response_type":         {"code"},
+				"redirect_uri":          {"https://example.com/a"},
+				"scope":                 {"openid profile email"},
+				"state":                 {"some-state"},
+				"prompt":                {"none"},
+			},
+			cookieValue:     "invalid-session-token",
+			wantRedirectURL: "https://example.com/a",
+			wantError: authorizeError{
+				code:        "login_required",
+				description: "login required",
+			},
+			wantState: "some-state",
+		},
+		{
+			name: "prompt none and session older than max_age",
+			query: url.Values{
+				"client_id":             {"correct-client-id"},
+				"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+				"code_challenge_method": {"S256"},
+				"response_type":         {"code"},
+				"redirect_uri":          {"https://example.com/a"},
+				"scope":                 {"openid profile email"},
+				"state":                 {"some-state"},
+				"prompt":                {"none"},
+				"max_age":               {strconv.Itoa(sessionAgeSeconds - 1)},
+			},
+			cookieValue:     "valid-session-token",
+			wantRedirectURL: "https://example.com/a",
+			wantError: authorizeError{
+				code:        "login_required",
+				description: "login required",
+			},
+			wantState: "some-state",
+		},
 	}
 
 	for _, tt := range tests {
@@ -879,6 +986,12 @@ func TestAuthorizeRedirectedErrors(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/authorize", nil)
 			req.URL.RawQuery = tt.query.Encode()
 			rec := httptest.NewRecorder()
+			if tt.cookieValue != "" {
+				req.AddCookie(&http.Cookie{
+					Name:  sessionCookieName,
+					Value: tt.cookieValue,
+				})
+			}
 			webServer.Routes().ServeHTTP(rec, req)
 
 			assertRedirectWithError(
@@ -940,6 +1053,194 @@ func TestParseAndValidateCodeChallenge(t *testing.T) {
 			}
 			if codeChallenge != tt.wantCodeChallenge {
 				t.Errorf("got code challenge %q, want %q", codeChallenge, tt.wantCodeChallenge)
+			}
+		})
+	}
+}
+
+var baseAuthorizeQuery = url.Values{
+	"client_id":             {"correct-client-id"},
+	"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+	"code_challenge_method": {"S256"},
+	"response_type":         {"code"},
+	"redirect_uri":          {"https://example.com/a"},
+	"scope":                 {"openid profile email"},
+	"state":                 {"some-state"},
+}
+
+func authorizeQuery(mod func(q url.Values)) url.Values {
+	q := maps.Clone(baseAuthorizeQuery)
+	if mod != nil {
+		mod(q)
+	}
+	return q
+}
+
+func TestAuthorizeRedirectToLogin(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	sessionAgeSeconds := 300
+	authTime := now.Add(-time.Duration(sessionAgeSeconds) * time.Second)
+	expiresAt := now.Add(time.Hour)
+
+	webServer := newTestServer(
+		t,
+		testServerOptions{
+			clientGetter: &fakeClientGetter{
+				get: func(ctx context.Context, id string) (client.Client, error) {
+					if id == "correct-client-id" {
+						return client.Client{
+							ID: "correct-client-id",
+							GrantTypes: []client.GrantType{
+								client.GrantTypeAuthorizationCode,
+								client.GrantTypeClientCredentials,
+							},
+							RedirectionURIs: []string{
+								"https://example.com/a",
+								"https://example.com/a/b",
+								"https://example.com/a?query=b%20c",
+							},
+							Scopes: []string{"openid", "profile", "email"},
+						}, nil
+					}
+					return client.Client{}, client.ErrNotFound
+				},
+			},
+			now: func() time.Time { return now },
+			sessionStore: &fakeSessionStore{
+				authenticate: func(ctx context.Context, token string) (session.Session, error) {
+					if token == "valid-session-token" {
+						return session.Session{
+							ID:        "valid-session-id",
+							AuthTime:  authTime,
+							ExpiresAt: expiresAt,
+						}, nil
+					}
+					return session.Session{}, session.ErrInvalidSession
+				},
+			},
+		},
+	)
+
+	tests := []struct {
+		name                string
+		cookieValue         string
+		query               url.Values
+		wantAuthorizeParams url.Values
+		wantSetCookie       bool
+	}{
+		{
+			name:                "without a session cookie",
+			query:               authorizeQuery(nil),
+			wantAuthorizeParams: authorizeQuery(nil),
+		},
+		{
+			name:                "invalid session cookie",
+			query:               authorizeQuery(nil),
+			cookieValue:         "invalid-session-token",
+			wantAuthorizeParams: authorizeQuery(nil),
+			wantSetCookie:       true,
+		},
+		{
+			name: "session older than max_age",
+			query: authorizeQuery(
+				func(q url.Values) { q.Set("max_age", strconv.Itoa(sessionAgeSeconds-1)) },
+			),
+			cookieValue: "valid-session-token",
+			wantAuthorizeParams: authorizeQuery(
+				func(q url.Values) { q.Set("max_age", strconv.Itoa(sessionAgeSeconds-1)) },
+			),
+		},
+		{
+			name:                "prompt=login with a valid session cookie",
+			query:               authorizeQuery(func(q url.Values) { q.Set("prompt", "login") }),
+			cookieValue:         "valid-session-token",
+			wantAuthorizeParams: authorizeQuery(nil),
+		},
+		{
+			name: "prompt=login+consent with a valid session cookie",
+			query: authorizeQuery(
+				func(q url.Values) { q.Set("prompt", "login consent") },
+			),
+			cookieValue:         "valid-session-token",
+			wantAuthorizeParams: authorizeQuery(func(q url.Values) { q.Set("prompt", "consent") }),
+		},
+		{
+			name:                "max_age=0 with a valid session cookie",
+			query:               authorizeQuery(func(q url.Values) { q.Set("max_age", "0") }),
+			cookieValue:         "valid-session-token",
+			wantAuthorizeParams: authorizeQuery(nil),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodGet, "/authorize", nil)
+			req.URL.RawQuery = tt.query.Encode()
+			rec := httptest.NewRecorder()
+			if tt.cookieValue != "" {
+				req.AddCookie(&http.Cookie{
+					Name:  sessionCookieName,
+					Value: tt.cookieValue,
+				})
+			}
+			webServer.Routes().ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusFound {
+				t.Errorf("got code %d, want %d", rec.Code, http.StatusFound)
+			}
+
+			u, err := url.Parse(rec.Header().Get("Location"))
+			if err != nil {
+				t.Fatalf("failed to parse location: %v", err)
+			}
+
+			if u.Path != "/login" {
+				t.Errorf("got path %q, want %q", u.Path, "/login")
+			}
+
+			query, err := url.ParseQuery(u.Query().Get("authorize_params"))
+			if err != nil {
+				t.Fatalf("failed to parse authorize params: %v", err)
+			}
+
+			if !reflect.DeepEqual(query, tt.wantAuthorizeParams) {
+				t.Errorf("got authorize params %+v, want %+v", query, tt.wantAuthorizeParams)
+			}
+
+			cookies := rec.Result().Cookies()
+			if tt.wantSetCookie {
+				if len(cookies) != 1 {
+					t.Fatalf("got %d cookies, want 1", len(cookies))
+				}
+				if cookies[0].Name != sessionCookieName {
+					t.Errorf("got cookie name %q, want %q", cookies[0].Name, sessionCookieName)
+				}
+				if cookies[0].Value != "" {
+					t.Errorf("got cookie value %q, want empty", cookies[0].Value)
+				}
+				if cookies[0].Domain != "" {
+					t.Errorf("got cookie domain %q, want empty", cookies[0].Domain)
+				}
+				if !cookies[0].HttpOnly {
+					t.Errorf("got cookie http only %t, want true", cookies[0].HttpOnly)
+				}
+				if cookies[0].MaxAge != -1 {
+					t.Errorf("got cookie max age %d, want -1", cookies[0].MaxAge)
+				}
+				if cookies[0].Path != "/" {
+					t.Errorf("got cookie path %q, want %q", cookies[0].Path, "/")
+				}
+				if !cookies[0].Secure {
+					t.Errorf("got cookie secure %t, want true", cookies[0].Secure)
+				}
+			} else {
+				if len(cookies) != 0 {
+					t.Errorf("got %d cookies, want 0", len(cookies))
+				}
 			}
 		})
 	}

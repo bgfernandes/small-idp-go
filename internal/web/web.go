@@ -177,3 +177,16 @@ func readSessionCookie(r *http.Request) string {
 	}
 	return cookie.Value
 }
+
+// writeSessionCookie writes the session cookie to the response writer.
+func writeSessionCookie(w http.ResponseWriter, token string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   true,
+		HttpOnly: true,
+	})
+}

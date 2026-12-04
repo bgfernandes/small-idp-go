@@ -149,7 +149,7 @@ Ships browser login.
 - [x] User store in PostgreSQL: types in `internal/user`, `postgres.UserStore` beside the client store, a `goose` migration for `users`, users created with `cmd/users`. Details in 2.1.
 - [x] Minimal HTML login page via `html/template`.
 - [x] Client registry: public clients (no secret, `client_credentials` refused) and registered redirection URIs, required for `authorization_code`. The token endpoint answers `unsupported_grant_type` for that grant until its `authorization_code` branch lands. Details in 1.3.
-- [ ] `GET /authorize` (RFC 6749 §4.1): validate `client_id`, `redirect_uri` exact match, `response_type=code`, `scope`, `state`; require PKCE `code_challenge` with `S256` (RFC 7636). Reject `plain`. Parameter validation, error redirection, the PKCE checks and the OIDC parameters `nonce`, `prompt` and `max_age` are in place; the session check and the code itself are not, so a valid request is answered with `temporarily_unavailable`. Details in 2.3.
+- [ ] `GET /authorize` (RFC 6749 §4.1): validate `client_id`, `redirect_uri` exact match, `response_type=code`, `scope`, `state`; require PKCE `code_challenge` with `S256` (RFC 7636). Reject `plain`. Parameter validation, error redirection, the PKCE checks, the OIDC parameters `nonce`, `prompt` and `max_age`, the session check and the redirect to `/login` are in place; consent and the code itself are not, so a logged-in request is answered with `temporarily_unavailable`. Details in 2.3.
 - [ ] Login and consent pages; consent skippable per client for first-party apps.
 - [ ] Authorization code: single-use, short TTL, bound to `client_id`, `redirect_uri`, `code_challenge`, `nonce`.
 - [ ] `POST /token` with `grant_type=authorization_code` and `code_verifier` check.
@@ -160,7 +160,7 @@ Ships browser login.
 - [ ] `GET /.well-known/openid-configuration` (OIDC Discovery §3, §4), added now that its required fields are true. Same handler and same body as `/.well-known/oauth-authorization-server`: RFC 9068 §4 says the values MUST be consistent across the two publication methods.
   - New fields in both documents: `authorization_endpoint`, `userinfo_endpoint`, `response_types_supported: ["code"]`, `subject_types_supported: ["public"]` (public only for now; pairwise is an optional add-on, see phase 3), `id_token_signing_alg_values_supported`, `scopes_supported` including `openid`, `code_challenge_methods_supported: ["S256"]` (RFC 8414 §2: if omitted, the server does not support PKCE), and `authorization_code` added to `grant_types_supported`.
   - Known gap until phase 3: Discovery §3 says `id_token_signing_alg_values_supported` MUST include RS256, and this phase can only list ES256.
-- [ ] Server-side IdP session: type, store, migration, the `__Host-` cookie and the `POST /login` wiring are in (2.4); the `/authorize` check, honouring `prompt=none` and `prompt=login`, and `max_age` re-authentication are not. The parameters are already parsed and `select_account` already refused, see 2.3.
+- [ ] Server-side IdP session: type, store, migration, the `__Host-` cookie and the `POST /login` wiring are in (2.4); the `/authorize` check, `prompt=none`, `prompt=login` and `max_age` re-authentication are in too (2.3); `/login` reading `authorize_params` and redirecting back is not.
 - [ ] Tests: full code flow driven with `httptest` and a cookie jar, PKCE failure cases, `nonce` round-trip, single-use code, `redirect_uri` mismatch.
 
 Go topics: `html/template`, cookies and sessions, `context`, `time` handling, `errors.Is` / `errors.As`, `golang.org/x/crypto/bcrypt` and why a password hash is not a secret hash, reading a secret from stdin in a CLI.
@@ -223,9 +223,9 @@ PKCE is required: `code_challenge` and `code_challenge_method=S256`, everything 
 
 The challenge is decoded with `base64.RawURLEncoding` and must be 32 bytes: §4.2 and Appendix A define it as unpadded base64url of a SHA-256 digest, always 43 characters, and the first version used the padded `URLEncoding`, which rejected every valid challenge, caught by the Appendix B vector. The validated string is what gets stored, so `/token` can compare strings as §4.6 writes it.
 
-Decided 2026-11-27, to merge the branch before the flow is complete: a request that passes every check is answered with a redirect carrying `temporarily_unavailable` (RFC 6749 §4.1.2.1, a server that cannot currently handle the request) and the `state`, so a real client gets a well-formed error instead of an empty 200. It is a placeholder until the session check lands.
+Decided 2026-11-27, to merge the branch before the flow is complete: a request that passes every check is answered with a redirect carrying `temporarily_unavailable` (RFC 6749 §4.1.2.1, a server that cannot currently handle the request) and the `state`, so a real client gets a well-formed error instead of an empty 200. It is a placeholder until consent and the code land.
 
-The handler's valid path has no test until then, deliberately: once a session exists that path fans out (no session, consent pending, consent given or refused) and each outcome gets its own row. The PKCE parser's success path is tested directly with the RFC 7636 Appendix B vector, with the padded form rejected.
+The handler's logged-in path has no test until then, deliberately: it fans out (consent pending, consent given or refused) and each outcome gets its own row. The `max_age` equality boundary, elapsed time equal to the value, lands with it, since that row's response is whatever the logged-in path returns. The PKCE parser's success path is tested directly with the RFC 7636 Appendix B vector, with the padded form rejected.
 
 `nonce`, `prompt` and `max_age` are OIDC Core §3.1.2.1 parameters and are read only when the resulting scope contains `openid`. In a plain OAuth request they are unrecognized parameters, which RFC 6749 §3.1 says the server MUST ignore, repeats included. Because an omitted `scope` defaults to the client's registered list, a client registered with `openid` makes an OIDC request even without sending `scope`.
 
@@ -233,9 +233,31 @@ The handler's valid path has no test until then, deliberately: once a session ex
 
 `select_account` is a defined value, so the ignore clause does not cover it. §3.1.2.1 says an OP that cannot obtain an account selection MUST return an error, typically `account_selection_required` (§3.1.2.6), and that is the answer: the server keeps one session per browser and has no account choice to offer. Treating it as `login` was the alternative, rejected because the client asked for a choice, not a re-authentication.
 
-`max_age` is a non-negative integer in seconds, anything else `invalid_request`. Presence and value are returned separately because `max_age=0` is valid and, per §3.1.2.1, equivalent to `prompt=login`, and any `max_age` makes `auth_time` REQUIRED in the ID token, which is why the code will carry `auth_time`. The value is returned as a `time.Duration`, which is an `int64` of nanoseconds, so a value above about 292 years is refused as `invalid_request` rather than overflowing silently. Honouring `prompt` and `max_age` waits for the session.
+`max_age` is a non-negative integer in seconds, anything else `invalid_request`. Presence and value are returned separately because `max_age=0` is valid and, per §3.1.2.1, equivalent to `prompt=login`, and any `max_age` makes `auth_time` REQUIRED in the ID token, which is why the code will carry `auth_time`. The value is returned as a `time.Duration`, which is an `int64` of nanoseconds, so a value above about 292 years is refused as `invalid_request` rather than overflowing silently. Honouring `prompt` and `max_age` is described below.
 
-Still to do: the session cookie check against the store in 2.4, with a redirect to `/login` carrying only the original query string and back, so there is no redirect target to validate, then the authorization code store and the code itself.
+Decided 2026-12-03, the session check. After parameter validation the handler reads the cookie through the shared helper and calls `Authenticate` only when it is non-empty; a store error is `server_error`, `ErrInvalidSession` means not logged in.
+
+The user needs to log in when there is no session, when `prompt` contains `login`, or when `max_age` is present and the elapsed time since `AuthTime` is greater than it, the wording of §3.1.2.1. The three conditions are computed once, because each later decision depends on the same answer.
+
+`prompt=none` with any of the three true is `login_required` back to the client (§3.1.2.6), since `none` forbids showing a login page. The first draft checked only the missing-session case and would have shown the login page to a `none` request whose `max_age` had lapsed. `none` together with `login` was already rejected at parse time, so that pair never reaches here.
+
+Otherwise the browser is sent to `/login` with a 302 whose single query parameter, `authorize_params`, holds the authorize query string, so `/login` has one value to parse and nothing to validate as a redirect target.
+
+A dead cookie is cleared on the way, with the same `Secure` and `Path=/` attributes as the real one: rfc6265bis §5.7 step 21 makes the user agent ignore a `__Host-` cookie without them, and a deletion is just a `Set-Cookie` in the past. A valid session that merely failed `max_age` keeps its cookie, because `/login` will update that row.
+
+The loop. Carrying the query back verbatim would send `prompt=login` and `max_age=0` to `/authorize` again after the password, with a fresh session that still has those parameters, and the user would never leave the login page. The carried query is therefore filtered: `login` is removed from `prompt`, the parameter deleted when nothing is left, and `max_age` deleted when it is `0`. A positive `max_age` stays, since a fresh `AuthTime` satisfies it.
+
+Filtering `r.URL.Query()` was chosen over rebuilding from parsed values after a rebuild silently dropped `code_challenge_method`, which would have failed every request on the way back.
+
+Stripping `max_age=0` loses the §3.1.2.1 rule that `max_age` makes `auth_time` REQUIRED in the ID token. The answer is §2 of the same spec, where `auth_time` is OPTIONAL otherwise: every ID token will carry `auth_time`, so the requirement holds whether or not the parameter survived.
+
+Stripping grants nothing, since a client that did not want re-authentication would simply not send `prompt=login`, and `auth_time` is read from the session so a user who skips the login page still gets an honest old value. Known limit: a tiny positive `max_age`, such as `1`, still loops when the round trip takes longer than the value.
+
+Tests: the error table gained the store error and three `login_required` rows, including a valid session older than `max_age` against a fixed clock. `TestAuthorizeRedirectToLogin` decodes `authorize_params` from the `Location` header and compares the parsed `url.Values` with `reflect.DeepEqual`, so the assertion is "the login side gets these parameters back" rather than a copy of the handler's escaping.
+
+Rows share a base query through a helper that clones it and applies a modification, so each row states only its difference; the clearing cookie is asserted on the invalid-token row and its absence on the others.
+
+Still to do: `/login` reading `authorize_params`, carrying it through the form and redirecting back after the password; then consent and the authorization code store and the code itself. A plain OAuth request carrying `prompt=login` with no session has no row yet; it should pass the parameters through untouched, since the OIDC parsing is gated on `openid`.
 
 ### 2.4 Login session store and cookie
 
@@ -276,6 +298,8 @@ Lessons: `database/sql` refuses to scan a NULL into `time.Time`, so a nullable c
 Deciding whether an `UPDATE` matched anything is `ExecContext` plus `RowsAffected`, not `RETURNING` into a discarded scan, and it is only needed when a caller cares.
 
 A `:=` in an `if` init declares a variable scoped over the whole `if` / `else if` / `else` chain, so a late `else` assigns to it, and a forgotten error check there compiles because the condition already read the variable. A tagless `switch` with cases in dependency order replaces an `if` chain on two variables. A bool is tested with `!x`, never `x != true`.
+
+A method call counts as a use, so a `url.Values` that is built with `Add` and never read compiles and lints clean: the first login redirect carried the unfiltered query while thirty lines of filtering ran for nothing. `maps.Clone` is shallow, so a cloned `url.Values` shares its slices with the original; `Set` and `Del` are safe on it, `Add` is not.
 
 ### Phase 3 — Lifecycle
 
